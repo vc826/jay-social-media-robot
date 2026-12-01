@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS targets (
  status TEXT NOT NULL DEFAULT 'to_review',
  notes TEXT DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS target_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ target_id INTEGER NOT NULL REFERENCES targets(id) ON DELETE CASCADE,
+ from_status TEXT, to_status TEXT NOT NULL, note TEXT DEFAULT '', created_at INTEGER NOT NULL
+);
 `);
 const insertPost = db.prepare(`INSERT INTO posts(page_id,page_name,message,scheduled_at,status,created_at)
  VALUES(?,?,?,?, 'queued',?)`);
@@ -76,7 +81,7 @@ function oauthConfig(res) {
   return true;
 }
 async function graph(pathname, token, options={}) {
-    const url = new URL(`${GRAPH}/${pathname.replace(/^\//, "")}`);
+  const url = new URL(`${GRAPH}/${pathname.replace(/^\//, "")}`);
   const method = options.method || "GET";
   const params = options.params || {};
   const headers = {};
@@ -190,29 +195,47 @@ app.get("/api/pages/:id/insights", requireAuth, async (req,res) => {
     res.json(data);
   } catch(e) { res.status(400).json({error:e.message}); }
 });
-// Target discovery is a saved review workflow. It does not scrape Facebook or send actions.
-function validFacebookProfileUrl(value) {
+// Target discovery is a saved review workflow. It never automates personal-profile actions.
+function normalizeFacebookProfileUrl(value) {
   try {
     const u = new URL(value);
-    const host = u.hostname.toLowerCase().replace(/^www\\./, "");
-    return u.protocol === "https:" && ["facebook.com", "m.facebook.com", "fb.com"].includes(host)
-      && !u.pathname.startsWith("/search/");
-  } catch { return false; }
+    const host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (u.protocol !== "https:" || !["facebook.com", "m.facebook.com", "fb.com"].includes(host)) return null;
+    if (u.pathname.startsWith("/search/") || u.pathname.startsWith("/groups/") || u.pathname.startsWith("/events/")) return null;
+    // Keep only the profile identifier; remove tracking parameters and fragments.
+    if (u.pathname === "/profile.php") {
+      const id = u.searchParams.get("id");
+      if (!id || !/^\d+$/.test(id)) return null;
+      return `https://www.facebook.com/profile.php?id=${id}`;
+    }
+    const parts = u.pathname.split("/").filter(Boolean);
+    if (!parts.length || ["watch", "reel", "marketplace", "pages", "login", "help"].includes(parts[0].toLowerCase())) return null;
+    return `https://www.facebook.com/${parts.map(encodeURIComponent).join("/")}`;
+  } catch { return null; }
 }
 app.get("/api/targets", requireAuth, (_req,res) => {
-  res.json(db.prepare("SELECT id,country,keyword,profile_url,display_name,status,notes,created_at,updated_at FROM targets ORDER BY updated_at DESC").all());
+  const rows = db.prepare("SELECT id,country,keyword,profile_url,display_name,status,notes,created_at,updated_at FROM targets ORDER BY updated_at DESC").all();
+  const events = db.prepare("SELECT target_id,from_status,to_status,note,created_at FROM target_events ORDER BY created_at DESC").all();
+  const byTarget = new Map();
+  for (const event of events) {
+    if (!byTarget.has(event.target_id)) byTarget.set(event.target_id, []);
+    if (byTarget.get(event.target_id).length < 8) byTarget.get(event.target_id).push(event);
+  }
+  res.json(rows.map(row => ({...row, events:byTarget.get(row.id)||[]})));
 });
 app.post("/api/targets", requireAuth, (req,res) => {
   const country = String(req.body?.country || "").trim().slice(0,100);
   const keyword = String(req.body?.keyword || "").trim().slice(0,160);
-  const profileUrl = String(req.body?.profileUrl || "").trim();
+  const rawUrl = String(req.body?.profileUrl || "").trim();
+  const profileUrl = normalizeFacebookProfileUrl(rawUrl);
   const displayName = String(req.body?.displayName || "").trim().slice(0,160);
-  if (!validFacebookProfileUrl(profileUrl)) return res.status(400).json({error:"Enter a valid HTTPS Facebook profile URL (not a search or group URL)."});
+  if (!profileUrl) return res.status(400).json({error:"Enter a valid HTTPS Facebook personal profile URL. Search, group, Page, and video links are not accepted."});
   try {
     const now = Date.now();
     const result = db.prepare(`INSERT INTO targets(country,keyword,profile_url,display_name,status,created_at,updated_at)
       VALUES(?,?,?,?, 'to_review',?,?)`).run(country,keyword,profileUrl,displayName,now,now);
-    res.json({ok:true,id:result.lastInsertRowid});
+    db.prepare("INSERT INTO target_events(target_id,from_status,to_status,note,created_at) VALUES(?,NULL,'to_review','Added to review queue',?)").run(result.lastInsertRowid,now);
+    res.json({ok:true,id:result.lastInsertRowid,profileUrl});
   } catch(e) {
     if (String(e.code).includes("CONSTRAINT")) return res.status(409).json({error:"That Facebook profile is already in your review list."});
     res.status(500).json({error:"Could not save this profile."});
@@ -221,19 +244,26 @@ app.post("/api/targets", requireAuth, (req,res) => {
 app.patch("/api/targets/:id", requireAuth, (req,res) => {
   const allowed = ["to_review","request_sent","following","friends","not_interested"];
   const status = String(req.body?.status || "");
-  const notes = String(req.body?.notes || "").slice(0,1000);
+  const notes = String(req.body?.notes || "").trim().slice(0,1000);
   if (!allowed.includes(status)) return res.status(400).json({error:"Invalid tracking status."});
-  const result = db.prepare("UPDATE targets SET status=?,notes=?,updated_at=? WHERE id=?")
-    .run(status,notes,Date.now(),Number(req.params.id));
-  res.json({ok:result.changes===1});
+  const id = Number(req.params.id);
+  const current = db.prepare("SELECT status FROM targets WHERE id=?").get(id);
+  if (!current) return res.status(404).json({error:"Profile not found."});
+  const now = Date.now();
+  const tx = db.transaction(() => {
+    db.prepare("UPDATE targets SET status=?,notes=?,updated_at=? WHERE id=?").run(status,notes,now,id);
+    if (current.status !== status) db.prepare("INSERT INTO target_events(target_id,from_status,to_status,note,created_at) VALUES(?,?,?,?,?)").run(id,current.status,status,"Manually confirmed in JAY",now);
+  });
+  tx();
+  res.json({ok:true,manualConfirmationRequired:true});
 });
 app.delete("/api/targets/:id", requireAuth, (req,res) => {
   const result = db.prepare("DELETE FROM targets WHERE id=?").run(Number(req.params.id));
   res.json({ok:result.changes===1});
 });
 app.get("/api/friend-tools", requireAuth, (_req,res) => res.json({
-  message:"Find and organize prospects, then open each real Facebook profile to review it. You must perform friend requests and follows yourself on Facebook; JAY records only the status you confirm.",
-  tools:["Country and keyword search links","Facebook profile URL review queue","Manual friend-request and follow tracker"]
+  message:"Search Facebook using its own search page, save profile URLs, and track actions only after you complete them yourself on Facebook. JAY does not send requests, follow profiles, or scrape people.",
+  tools:["Country and keyword search links","Normalized profile URL validation and duplicate detection","Manual status tracker with timestamped change history"]
 }));
 
 // Publish queued posts. For reliable scheduling on Render, use an always-on instance/worker.

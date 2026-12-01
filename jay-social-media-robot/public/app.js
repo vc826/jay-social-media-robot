@@ -20,25 +20,35 @@ $("refresh").onclick=loadPosts;
 $("scheduleBtn").onclick=async()=>{try{if(!connected)throw new Error("Connect Facebook first.");const date=new Date($("scheduleTime").value);if(!Number.isFinite(date.getTime()))throw new Error("Choose a date and time.");await api("/api/posts",{method:"POST",body:JSON.stringify({pageId:$("pageSelect").value,message:$("message").value,scheduledAt:date.getTime()})});$("message").value="";notice("Post added to the schedule.");await loadPosts()}catch(e){notice(e.message)}};
 const defaultTime=new Date(Date.now()+3600000);defaultTime.setMinutes(defaultTime.getMinutes()-defaultTime.getTimezoneOffset());$("scheduleTime").value=defaultTime.toISOString().slice(0,16);
 const params=new URLSearchParams(location.search);if(params.has("error"))notice(params.get("error"));if(params.has("connected"))notice("Facebook connected successfully.");
-load();setInterval(()=>{if(connected)loadPosts()},30000);
+setInterval(()=>{if(connected)loadPosts()},30000);
 function targetNotice(msg){$("targetNotice").textContent=msg}
+let savedTargets=[];
+const targetLabels={to_review:"To review",request_sent:"Friend request sent · manually confirmed",following:"Following · manually confirmed",friends:"Friends · manually confirmed",not_interested:"Not interested"};
+function renderTargets(){
+  const term=( $("targetFilter")?.value || "").trim().toLowerCase();
+  const status=$("targetStatusFilter")?.value || "all";
+  const rows=savedTargets.filter(t=>(status==="all"||t.status===status)&&[t.display_name,t.country,t.keyword,t.profile_url].join(" ").toLowerCase().includes(term));
+  const counts=savedTargets.reduce((a,t)=>(a[t.status]=(a[t.status]||0)+1,a),{});
+  $("targetSummary").textContent=`${savedTargets.length} saved · ${counts.to_review||0} to review · ${counts.request_sent||0} requests manually confirmed · ${counts.following||0} follows manually confirmed · ${counts.friends||0} friends confirmed`;
+  $("targetList").innerHTML=rows.length?rows.map(t=>`<article class="post">
+      <div><strong>${esc(t.display_name||"Facebook profile")}</strong><small style="display:block;margin-top:5px">${esc([t.country,t.keyword].filter(Boolean).join(" · "))}</small>
+      <p><a href="${esc(t.profile_url)}" target="_blank" rel="noopener noreferrer" style="color:#79c9f1">${esc(t.profile_url)}</a></p>
+      <small>Current status: ${esc(targetLabels[t.status]||t.status)} · Updated ${new Date(t.updated_at).toLocaleString()}</small>
+      ${t.events?.length?`<details style="margin-top:8px"><summary class="muted">Status history (${t.events.length})</summary><div class="event-list">${t.events.map(e=>`<small>${new Date(e.created_at).toLocaleString()} · ${esc(targetLabels[e.to_status]||e.to_status)}</small>`).join("")}</div></details>`:""}</div>
+      <div><select class="target-status" data-id="${t.id}" aria-label="Tracking status">${Object.entries(targetLabels).map(([v,l])=>`<option value="${v}" ${t.status===v?"selected":""}>${esc(l)}</option>`).join("")}</select><br><button class="outline open-target" data-url="${esc(t.profile_url)}" style="margin-top:8px">Open real profile ↗</button>
+      <button class="outline delete-target" data-id="${t.id}" style="margin:8px 0 0 5px">Remove</button></div></article>`).join(""):'<div class="empty">No matching profiles. Add a profile URL or change your filters.</div>';
+  $("targetList").querySelectorAll(".target-status").forEach(sel=>sel.onchange=async()=>{try{if(["request_sent","following","friends"].includes(sel.value)&&!confirm("Have you completed this action yourself on Facebook? JAY only records your confirmation.")){sel.value=savedTargets.find(t=>String(t.id)===sel.dataset.id)?.status||"to_review";return}await api(`/api/targets/${sel.dataset.id}`,{method:"PATCH",body:JSON.stringify({status:sel.value})});targetNotice("Manual tracker confirmation saved.");await loadTargets()}catch(e){targetNotice(e.message)}});
+  $("targetList").querySelectorAll(".open-target").forEach(btn=>btn.onclick=()=>window.open(btn.dataset.url,"_blank","noopener,noreferrer"));
+  $("targetList").querySelectorAll(".delete-target").forEach(btn=>btn.onclick=async()=>{if(!confirm("Remove this profile and its status history from JAY?"))return;try{await api(`/api/targets/${btn.dataset.id}`,{method:"DELETE"});await loadTargets()}catch(e){targetNotice(e.message)}});
+}
 async function loadTargets(){
   if(!connected)return;
   try{
-    const rows=await api("/api/targets");
-    $("targetList").innerHTML=rows.length?rows.map(t=>`<article class="post">
-      <div><strong>${esc(t.display_name||"Facebook profile")}</strong><small style="display:block;margin-top:5px">${esc([t.country,t.keyword].filter(Boolean).join(" · "))}</small>
-      <p><a href="${esc(t.profile_url)}" target="_blank" rel="noopener noreferrer" style="color:#79c9f1">${esc(t.profile_url)}</a></p>
-      <small>Tracker only — confirm the action on Facebook first.</small></div>
-      <div><select class="target-status" data-id="${t.id}" aria-label="Tracking status">
-        ${[["to_review","To review"],["request_sent","Friend request sent (you confirmed)"],["following","Following (you confirmed)"],["friends","Friends (you confirmed)"],["not_interested","Not interested"]].map(([v,l])=>`<option value="${v}" ${t.status===v?"selected":""}>${l}</option>`).join("")}
-      </select><br><button class="outline open-target" data-url="${esc(t.profile_url)}" style="margin-top:8px">Open real profile ↗</button>
-      <button class="outline delete-target" data-id="${t.id}" style="margin:8px 0 0 5px">Remove</button></div></article>`).join(""):'<div class="empty">No profiles saved yet. Search Facebook or add a profile URL.</div>';
-    $("targetList").querySelectorAll(".target-status").forEach(sel=>sel.onchange=async()=>{try{await api(`/api/targets/${sel.dataset.id}`,{method:"PATCH",body:JSON.stringify({status:sel.value})});targetNotice("Tracker updated. This does not perform an action on Facebook.")}catch(e){targetNotice(e.message)}});
-    $("targetList").querySelectorAll(".open-target").forEach(btn=>btn.onclick=()=>window.open(btn.dataset.url,"_blank","noopener,noreferrer"));
-    $("targetList").querySelectorAll(".delete-target").forEach(btn=>btn.onclick=async()=>{try{await api(`/api/targets/${btn.dataset.id}`,{method:"DELETE"});await loadTargets()}catch(e){targetNotice(e.message)}});
+    savedTargets=await api("/api/targets");
+    renderTargets();
   }catch(e){targetNotice(e.message)}
 }
+$("targetFilter").oninput=renderTargets;$("targetStatusFilter").onchange=renderTargets;
 $("searchTargets").onclick=()=>{
   const country=$("targetCountry").value.trim(), keyword=$("targetKeyword").value.trim();
   if(!country&&!keyword){targetNotice("Enter a country or keyword first.");return}
@@ -55,3 +65,4 @@ $("addTarget").onclick=async()=>{
 };
 const originalLoad=load;
 load=async()=>{await originalLoad();if(connected)await loadTargets()};
+load();

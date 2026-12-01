@@ -90,3 +90,10 @@ The desktop shell uses the same hosted account and data; it does not run a separ
 - The tracker statuses are user-confirmed notes only; JAY does not verify these actions against Facebook or claim they were sent.
 - Personal-profile friend-request and arbitrary-follow automation is intentionally not implemented.
 - Meta can reject requests when app review, Page permissions, Page tasks, or token validity are insufficient.
+
+
+## Personal profile review tracker (v1.1)
+
+The Friend Tools section is a manual review and record-keeping workflow. It can open Facebook's own people search, accept and normalize supported Facebook profile URLs, reject common non-profile links, detect duplicate profile entries, filter the saved queue, and keep a timestamped status history. Statuses such as “Friend request sent” and “Following” require an explicit user confirmation after the user completes that action on Facebook.
+
+JAY does not scrape Facebook users, send personal-profile friend requests, or automatically follow personal profiles. Meta does not provide a general-purpose supported API for those personal-profile actions. The Page publishing scheduler remains separate and uses authorized Page permissions.
