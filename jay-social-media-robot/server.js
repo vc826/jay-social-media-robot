@@ -76,7 +76,7 @@ function oauthConfig(res) {
   return true;
 }
 async function graph(pathname, token, options={}) {
-  const url = new URL(`${GRAPH}/${pathname.replace(/^\\//, "")}`);
+    const url = new URL(`${GRAPH}/${pathname.replace(/^\//, "")}`);
   const method = options.method || "GET";
   const params = options.params || {};
   const headers = {};
