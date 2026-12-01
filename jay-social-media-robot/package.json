@@ -1,11 +1,9 @@
+
 {
   "name": "jay-social-media-robot",
   "version": "1.0.0",
   "engines": {
     "node": "22.x"
-  },
-  "name": "jay-social-media-robot",
-  "version": "1.0.0",
   "private": true,
   "description": "JAY Social Media Robot - compliant Facebook Page publishing and scheduling",
   "main": "desktop/main.cjs",
